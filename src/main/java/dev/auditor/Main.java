@@ -23,13 +23,53 @@ import java.time.Clock;
 import java.util.List;
 
 /**
- * Usage: java -jar dependency-auditor.jar /path/to/pom.xml
+ * Usage: java -jar dependency-auditor.jar [--fail-on=critical|high|medium|low] /path/to/pom.xml
  *
- * <p>Exit codes: 0 = report written, 1 = error. (Reserved for later: 2 = build-failing findings in CI.)
+ * <p>Exit codes: 0 = report written, 1 = error, 2 = report written but vulnerabilities at or above
+ * the --fail-on threshold were found (for CI).
  */
 public final class Main {
 
     static final String REPORT_FILE = "audit-report.md";
+    static final int EXIT_OK = 0;
+    static final int EXIT_ERROR = 1;
+    static final int EXIT_FINDINGS = 2;
+
+    private static final String USAGE = """
+            Usage: java -jar dependency-auditor.jar [--fail-on=critical|high|medium|low] /path/to/pom.xml
+              --fail-on=LEVEL  exit with code 2 if a non-test dependency has a vulnerability of LEVEL or worse
+            Environment: GEMINI_API_KEY and GEMINI_MODEL (e.g. gemini-3.5-flash-lite) enable the AI action list.""";
+
+    /** Parsed command line: either the arguments or an error message. */
+    record Args(Path pom, FailPolicy failPolicy, String error) {
+        static Args error(String message) {
+            return new Args(null, null, message);
+        }
+    }
+
+    static Args parseArgs(String[] args) {
+        Path pom = null;
+        FailPolicy policy = null;
+        for (String arg : args) {
+            if (arg.startsWith("--fail-on=")) {
+                String level = arg.substring("--fail-on=".length());
+                policy = FailPolicy.parse(level).orElse(null);
+                if (policy == null) {
+                    return Args.error("Unknown --fail-on level '" + level + "' (use critical, high, medium or low)");
+                }
+            } else if (arg.startsWith("-")) {
+                return Args.error("Unknown option " + arg);
+            } else if (pom != null) {
+                return Args.error("Only one pom.xml can be audited per run");
+            } else {
+                pom = Path.of(arg);
+            }
+        }
+        if (pom == null) {
+            return Args.error("No pom.xml given");
+        }
+        return new Args(pom, policy, null);
+    }
 
     public static void main(String[] args) {
         // Keep library logging quiet; our own output goes to the console directly.
@@ -38,15 +78,16 @@ public final class Main {
     }
 
     static int run(String[] args, PrintStream out) {
-        if (args.length != 1 || args[0].startsWith("-")) {
-            out.println("Usage: java -jar dependency-auditor.jar /path/to/pom.xml");
-            out.println("Environment: GEMINI_API_KEY and GEMINI_MODEL (e.g. gemini-3.5-flash-lite) enable the AI action list.");
-            return 1;
+        Args parsed = parseArgs(args);
+        if (parsed.error() != null) {
+            out.println(parsed.error());
+            out.println(USAGE);
+            return EXIT_ERROR;
         }
-        Path pom = Path.of(args[0]);
+        Path pom = parsed.pom();
         if (!Files.isRegularFile(pom)) {
             out.println("Not a file: " + pom.toAbsolutePath());
-            return 1;
+            return EXIT_ERROR;
         }
 
         CachingHttpFetcher http = new CachingHttpFetcher(new JdkHttpFetcher());
@@ -59,7 +100,7 @@ public final class Main {
             report = service.audit(pom);
         } catch (PomParseException e) {
             out.println("Could not parse the pom: " + e.getMessage());
-            return 1;
+            return EXIT_ERROR;
         }
         out.println("Checked " + report.dependencies().size() + " dependencies (" + http.networkCalls()
                 + " HTTP requests to OSV.dev and Maven Central).");
@@ -75,11 +116,23 @@ public final class Main {
             new MarkdownReportWriter().write(report, plan, output);
         } catch (IOException e) {
             out.println("Could not write the report: " + e.getMessage());
-            return 1;
+            return EXIT_ERROR;
         }
 
         printSummary(out, report, plan, output);
-        return 0;
+
+        if (parsed.failPolicy() != null) {
+            List<String> violations = parsed.failPolicy().violations(report);
+            if (!violations.isEmpty()) {
+                out.println();
+                out.println("FAILED: " + violations.size() + " vulnerabilities at or above "
+                        + parsed.failPolicy().threshold().label() + " (--fail-on):");
+                violations.forEach(v -> out.println("  - " + v));
+                return EXIT_FINDINGS;
+            }
+            out.println("Passed --fail-on=" + parsed.failPolicy().threshold().label() + " check.");
+        }
+        return EXIT_OK;
     }
 
     private static void printSummary(PrintStream out, AuditReport report, ActionPlan plan, Path output) {

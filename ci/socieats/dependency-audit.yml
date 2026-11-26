@@ -1,0 +1,23 @@
+# For dilip-4/socieats. Copy to:  .github/workflows/dependency-audit.yml
+# Then add the GEMINI_API_KEY repository secret (Settings > Secrets and variables > Actions).
+
+name: Dependency audit
+
+on:
+  push:
+    paths: ["backend/pom.xml"]
+  pull_request:
+    paths: ["backend/pom.xml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    uses: dilip-4/dependency-auditor/.github/workflows/audit.yml@main
+    with:
+      pom: backend/pom.xml
+      fail-on: critical
+    secrets:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}

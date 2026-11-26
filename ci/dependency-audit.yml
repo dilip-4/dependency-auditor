@@ -1,65 +1,30 @@
-# Copy this file into the project you want to audit, at:
-#   .github/workflows/dependency-audit.yml
+# Add this file to any Maven repo at:  .github/workflows/dependency-audit.yml
 #
-# One-time setup in that project's GitHub repo:
+# One-time setup in that repo on GitHub:
 #   Settings > Secrets and variables > Actions > New repository secret
-#   Name: GEMINI_API_KEY   Value: your key
-# (Without the secret the audit still runs; the action list is rule-based.)
+#   Name: GEMINI_API_KEY   Value: your Gemini key
+# Without the secret the audit still runs; the action list is then rule-based.
 
 name: Dependency audit
 
 on:
-  pull_request:
-    paths: ["**/pom.xml"]          # only when dependencies may have changed
   push:
-    branches: [main]
     paths: ["**/pom.xml"]
-  schedule:
-    - cron: "0 6 * * 1"            # every Monday 06:00 UTC: catches newly published CVEs
-  workflow_dispatch:               # "Run workflow" button in the Actions tab
+  pull_request:
+    paths: ["**/pom.xml"]
+  workflow_dispatch:            # "Run workflow" button in the Actions tab
+  # Optional: also re-check weekly for newly published CVEs.
+  # schedule:
+  #   - cron: "0 6 * * 1"
 
 permissions:
   contents: read
 
 jobs:
   audit:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Check out this project
-        uses: actions/checkout@v7
-
-      - name: Check out the auditor
-        uses: actions/checkout@v7
-        with:
-          repository: dilip-4/dependency-auditor   # change if your GitHub username/repo differs
-          path: .auditor
-
-      - name: Set up Java 21
-        uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: "21"
-          cache: maven
-
-      - name: Build the auditor
-        run: mvn -B -q -f .auditor/pom.xml package -DskipTests
-
-      - name: Run the audit
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GEMINI_MODEL: gemini-3.5-flash-lite
-        run: java -jar .auditor/target/dependency-auditor.jar pom.xml
-
-      - name: Show the report on the run page
-        if: always()
-        run: |
-          if [ -f audit-report.md ]; then cat audit-report.md >> "$GITHUB_STEP_SUMMARY"; fi
-
-      - name: Keep the report as a downloadable file
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: audit-report
-          path: audit-report.md
-          if-no-files-found: ignore
+    uses: dilip-4/dependency-auditor/.github/workflows/audit.yml@main
+    with:
+      pom: pom.xml              # change if the pom is not at the repo root
+      fail-on: critical         # critical | high | medium | low | none
+    secrets:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
