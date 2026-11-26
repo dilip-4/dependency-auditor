@@ -1,0 +1,6 @@
+target/
+audit-report.md
+.idea/
+*.iml
+.vscode/
+.env
